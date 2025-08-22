@@ -11,6 +11,8 @@ from django.conf import settings
 from .models import TransferJob
 from .services import DataTransferService
 import threading
+import pandas as pd
+from django.db import connection
 
 
 def index(request):
@@ -115,3 +117,81 @@ def download_output(request, job_id):
             return response
     except TransferJob.DoesNotExist:
         raise Http404("Job not found")
+
+
+@api_view(["GET"])
+def preview_job_output(request, job_id):
+    try:
+        job = TransferJob.objects.get(id=job_id)
+    except TransferJob.DoesNotExist:
+        raise Http404("Job not found")
+
+    # Load config JSON
+    config_path = job.config_file.path
+    with open(config_path) as f:
+        config = json.load(f)
+
+    tables = config.get("tables", [])
+    joins = config.get("joins", [])
+    mappings = config.get("mappings", {})
+    derived_columns = config.get("derived_columns", {})
+
+    if not tables:
+        return JsonResponse({"error": "No tables defined in config"}, status=400)
+
+    try:
+        # Step 1: Load each table into pandas DataFrame (limit rows for preview)
+        dfs = {}
+        for table in tables:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"SELECT * FROM {table} LIMIT 50"
+                )  # load first 50 rows for preview
+                columns = [col[0] for col in cursor.description]
+                rows = cursor.fetchall()
+                dfs[table] = pd.DataFrame(rows, columns=columns)
+
+        # Step 2: Apply joins
+        # Expecting joins in format: {"left": "table.column", "right": "table.column"}
+        main_table = tables[0]
+        df_merged = dfs[main_table]
+        for join in joins:
+            left_table_col = join["left"].split(".")
+            right_table_col = join["right"].split(".")
+            left_table, left_col = left_table_col[0], left_table_col[1]
+            right_table, right_col = right_table_col[0], right_table_col[1]
+            right_df = dfs[right_table]
+            df_merged = pd.merge(
+                df_merged, right_df, how="left", left_on=left_col, right_on=right_col
+            )
+
+        # Step 3: Apply derived columns
+        # Example: "CompositeKey": "metadata.assay + '_' + metadata.measurement"
+        for new_col, expr in derived_columns.items():
+            # Replace table.column references with df_merged["column"]
+            safe_expr = expr
+            for table in tables:
+                for col in dfs[table].columns:
+                    safe_expr = safe_expr.replace(
+                        f"{table}.{col}", f'df_merged["{col}"]'
+                    )
+            try:
+                df_merged[new_col] = eval(safe_expr)
+            except Exception:
+                df_merged[new_col] = "Error in derived column"
+
+        # Step 4: Rename columns according to mappings
+        df_merged.rename(columns=mappings, inplace=True)
+
+        # Step 5: Limit rows for preview
+        df_preview = df_merged.head(20)
+
+        return JsonResponse(
+            {
+                "columns": list(df_preview.columns),
+                "rows": df_preview.to_dict(orient="records"),
+            }
+        )
+
+    except Exception as e:
+        return JsonResponse({"error": str(e)}, status=500)

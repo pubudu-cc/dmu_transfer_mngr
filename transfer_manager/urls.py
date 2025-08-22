@@ -9,4 +9,9 @@ urlpatterns = [
     path(
         "api/jobs/<int:job_id>/download/", views.download_output, name="download_output"
     ),
+    path(
+        "api/jobs/<int:job_id>/preview/",
+        views.preview_job_output,
+        name="preview_job_output",
+    ),
 ]
