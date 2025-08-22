@@ -1,0 +1,20 @@
+{
+    "tables": [
+        "assay_results",
+        "metadata"
+    ],
+    "joins": [
+        {
+            "left": "assay_results.sample_id",
+            "right": "metadata.sample_id"
+        }
+    ],
+    "mappings": {
+        "assay_results.result": "Result",
+        "metadata.assay": "Assay",
+        "metadata.measurement": "Measurement"
+    },
+    "derived_columns": {
+        "CompositeKey": "metadata.assay + '_' + metadata.measurement"
+    }
+}
