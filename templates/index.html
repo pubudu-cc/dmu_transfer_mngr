@@ -11,6 +11,8 @@
 </head>
 
 <body class="bg-gray-100">
+
+    {% verbatim %}
     <div id="app" class="min-h-screen py-8">
         <div class="max-w-4xl mx-auto px-4">
             <h1 class="text-3xl font-bold text-gray-800 mb-8">DMU Transfer Manager</h1>
@@ -34,8 +36,7 @@
             </div>
 
             <!-- Status Message -->
-            <div v-if="statusMessage" class="mb-4 p-4 rounded-lg" :class="statusMessageClass">
-                {{ statusMessage }}
+            <div v-if="statusMessage" class="mb-4 p-4 rounded-lg" :class="statusMessageClass" v-text="statusMessage">
             </div>
 
             <!-- Jobs List -->
@@ -54,13 +55,12 @@
                         </thead>
                         <tbody>
                             <tr v-for="job in jobs" :key="job.id" class="border-t">
-                                <td class="px-4 py-2">{{ job.id }}</td>
+                                <td class="px-4 py-2" v-text="job.id"></td>
                                 <td class="px-4 py-2">
-                                    <span class="px-2 py-1 rounded-full text-xs" :class="getStatusClass(job.status)">
-                                        {{ job.status }}
-                                    </span>
+                                    <span class="px-2 py-1 rounded-full text-xs" :class="getStatusClass(job.status)"
+                                        v-text="job.status"></span>
                                 </td>
-                                <td class="px-4 py-2">{{ job.created_at }}</td>
+                                <td class="px-4 py-2" v-text="job.created_at"></td>
                                 <td class="px-4 py-2 flex space-x-2">
                                     <button v-if="job.status === 'completed'" @click="downloadOutput(job.id)"
                                         class="bg-green-500 hover:bg-green-700 text-white text-xs px-2 py-1 rounded">
@@ -88,15 +88,15 @@
                     <table class="min-w-full table-auto border">
                         <thead>
                             <tr class="bg-gray-50">
-                                <th v-for="col in previewColumns" :key="col" class="px-4 py-2 text-left border-b">
-                                    {{ col }}
+                                <th v-for="(col, index) in previewColumns" :key="'head-'+index"
+                                    class="px-4 py-2 text-left border-b" v-text="col">
                                 </th>
                             </tr>
                         </thead>
                         <tbody>
-                            <tr v-for="(row, index) in previewData" :key="index" class="border-t">
-                                <td v-for="col in previewColumns" :key="col" class="px-4 py-2 border-b"
-                                    v-text="row[col]">
+                            <tr v-for="(row, rowIndex) in previewData" :key="'row-'+rowIndex" class="border-t">
+                                <td v-for="(col, colIndex) in previewColumns" :key="'cell-'+rowIndex+'-'+colIndex"
+                                    class="px-4 py-2 border-b" v-text="row[col]">
                                 </td>
                             </tr>
                         </tbody>
@@ -104,14 +104,14 @@
                 </div>
             </div>
 
-
             <!-- Config Example -->
             <div class="bg-white rounded-lg shadow-md p-6 mb-8">
                 <h2 class="text-xl font-semibold mb-4">Configuration Example</h2>
-                <pre class="bg-gray-100 p-4 rounded-lg text-sm overflow-x-auto">{{ configExample }}</pre>
+                <pre class="bg-gray-100 p-4 rounded-lg text-sm overflow-x-auto" v-text="configExample"></pre>
             </div>
         </div>
     </div>
+    {% endverbatim %}
 
     <script>
         const { createApp } = Vue;
@@ -127,17 +127,17 @@
                     previewData: [],
                     previewColumns: [],
                     configExample: JSON.stringify({
-                        "tables": ["auth_user", "django_session"],
+                        "tables": ["assay_results", "metadata"],
                         "joins": [
-                            { "left": "django_session.session_key", "right": "auth_user.id" }
+                            { "left": "assay_results.sample_id", "right": "metadata.sample_id" }
                         ],
                         "mappings": {
-                            "auth_user.username": "Username",
-                            "auth_user.email": "Email",
-                            "auth_user.date_joined": "Joined"
+                            "assay_results.result": "Result",
+                            "metadata.assay": "Assay",
+                            "metadata.measurement": "Measurement"
                         },
                         "derived_columns": {
-                            "FullInfo": "auth_user.username + '_' + auth_user.email"
+                            "CompositeKey": "metadata.assay + '_' + metadata.measurement"
                         }
                     }, null, 2)
                 }
@@ -229,6 +229,7 @@
             }
         }).mount('#app');
     </script>
+
 </body>
 
 </html>
