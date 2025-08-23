@@ -1,20 +1,25 @@
 {
     "tables": [
-        "assay_results",
-        "metadata"
+        "analysis",
+        "result",
+        "measure"
     ],
+    "filters": {
+        "analysis.id": "AAC Run 19 Plate 01"
+    },
     "joins": [
         {
-            "left": "assay_results.sample_id",
-            "right": "metadata.sample_id"
+            "left": "analysis.rowunique",
+            "right": "result.analysisid"
+        },
+        {
+            "left": "measure.rowunique",
+            "right": "result.measure"
         }
     ],
     "mappings": {
-        "assay_results.result": "Result",
-        "metadata.assay": "Assay",
-        "metadata.measurement": "Measurement"
-    },
-    "derived_columns": {
-        "CompositeKey": "metadata.assay + '_' + metadata.measurement"
+        "analysis.id": "Run",
+        "result.value": "Result",
+        "measure.measure": "Analyte"
     }
 }

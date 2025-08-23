@@ -1,0 +1,26 @@
+// Django Project Flow
+digraph {
+	rankdir=LR size=8
+	Frontend [label="Frontend (Vue in index.html)" color=lightblue shape=box style=filled]
+	URLs [label="urls.py
+(Project + App)" color=lightyellow shape=box style=filled]
+	Views [label="views.py
+(API Endpoints)" color=lightyellow shape=box style=filled]
+	Services [label="services.py
+(DataTransferService)" color=lightyellow shape=box style=filled]
+	Models [label="models.py
+(TransferJob)" color=lightyellow shape=box style=filled]
+	DefaultDB [label="Default DB (db.sqlite3)
+Stores job logs, users, etc." color=lightgrey shape=cylinder style=filled]
+	ExternalDB [label="External DB
+(source of tables & data)" color=lightgrey shape=cylinder style=filled]
+	Frontend -> URLs [label="HTTP request (/api/...)"]
+	URLs -> Views [label=Route]
+	Views -> Services [label="Call business logic"]
+	Services -> ExternalDB [label="Read data"]
+	Services -> Models [label="Update job status"]
+	Models -> DefaultDB [label="Save logs"]
+	Services -> Views [label="Return result"]
+	Views -> Frontend [label="JSON response
+(success/fail)"]
+}
