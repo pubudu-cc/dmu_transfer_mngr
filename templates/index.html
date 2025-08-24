@@ -127,18 +127,61 @@
                     previewData: [],
                     previewColumns: [],
                     configExample: JSON.stringify({
-                        "tables": ["assay_results", "metadata"],
+                        "tables": [
+                            "analysis",
+                            "result",
+                            "measure"
+                        ],
+                        "filters": {
+                            "analysis.id": "GED01_V-CHEMO-P1_PLATE1"
+                        },
                         "joins": [
-                            { "left": "assay_results.sample_id", "right": "metadata.sample_id" }
+                            {
+                                "left": "analysis.rowunique",
+                                "right": "result.analysisid"
+                            },
+                            {
+                                "left": "measure.rowunique",
+                                "right": "result.measure"
+                            }
                         ],
                         "mappings": {
-                            "assay_results.result": "Result",
-                            "metadata.assay": "Assay",
-                            "metadata.measurement": "Measurement"
+                            "analysis.id": "Run",
+                            "result.value": "Result",
+                            "measure.measure": "measure",
+                            "result.param": "Analyte",
+                            "result.param_detail1": "dil_factor"
+                        },
+                        "pivot": {
+                            "index": [
+                                "Run",
+                                "Analyte",
+                                "dil_factor"
+                            ],
+                            "columns": "measure",
+                            "values": "Result",
+                            "aggfunc": "first"
+                        },
+                        "pivot_mappings": {
+                            "msd_LLOQ": "LLOQ",
+                            "msd_Reported_Value": "LBORRES"
                         },
                         "derived_columns": {
-                            "CompositeKey": "metadata.assay + '_' + metadata.measurement"
-                        }
+                            "Method": "'MSD'",
+                            "pivot_col": "[LLOQ]",
+                            "Reportable Ranges Low": "[dil_factor] * [LLOQ]",
+                            "joined_col": "[Analyte] + '_' + [[Method]]"
+                        },
+                        "final_columns": [
+                            "Run",
+                            "Analyte",
+                            "LLOQ",
+                            "LBORRES",
+                            "Method",
+                            "Reportable Ranges Low",
+                            "dil_factor",
+                            "joined_col"
+                        ]
                     }, null, 2)
                 }
             },
@@ -229,7 +272,275 @@
             }
         }).mount('#app');
     </script>
+    <div>
 
+        <section class="rules-card" aria-labelledby="derived-columns-title">
+            <style>
+                .rules-card {
+                    --bg: #ffffff;
+                    --fg: #0f172a;
+                    --muted: #64748b;
+                    --accent: #2563eb;
+                    --border: #e2e8f0;
+                    --code-bg: #0b1020;
+                    --code-fg: #e5e7eb;
+                    --chip-bg: #eef2ff;
+                    --chip-fg: #1e40af;
+                    max-width: 860px;
+                    margin: 24px auto;
+                    padding: 0;
+                    border-radius: 16px;
+                    border: 1px solid var(--border);
+                    background: var(--bg);
+                    color: var(--fg);
+                    box-shadow: 0 6px 24px rgba(2, 6, 23, .06);
+                    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, "Helvetica Neue", Arial, "Apple Color Emoji", "Segoe UI Emoji";
+                }
+
+                @media (prefers-color-scheme: dark) {
+                    .rules-card {
+                        --bg: #0b1220;
+                        --fg: #e5e7eb;
+                        --muted: #94a3b8;
+                        --accent: #60a5fa;
+                        --border: #1f2937;
+                        --code-bg: #0a0f1c;
+                        --code-fg: #e5e7eb;
+                        --chip-bg: #0b1a37;
+                        --chip-fg: #93c5fd;
+                        box-shadow: 0 6px 24px rgba(0, 0, 0, .4);
+                    }
+                }
+
+                .rules-header {
+                    display: flex;
+                    gap: 14px;
+                    align-items: center;
+                    padding: 22px 24px;
+                    border-bottom: 1px dashed var(--border);
+                }
+
+                .rules-icon {
+                    width: 38px;
+                    height: 38px;
+                    border-radius: 12px;
+                    display: grid;
+                    place-items: center;
+                    background: linear-gradient(135deg, var(--chip-bg), #fff0);
+                }
+
+                .rules-icon svg {
+                    width: 22px;
+                    height: 22px;
+                    color: var(--accent);
+                }
+
+                .rules-title {
+                    font-size: 1.25rem;
+                    font-weight: 700;
+                    letter-spacing: .2px;
+                }
+
+                .rules-sub {
+                    color: var(--muted);
+                    font-size: .95rem;
+                    margin-top: 2px;
+                }
+
+                .rules-body {
+                    padding: 22px 24px 6px 24px;
+                    display: grid;
+                    gap: 18px;
+                }
+
+                .rule {
+                    display: flex;
+                    gap: 12px;
+                    align-items: flex-start;
+                    padding: 14px 14px;
+                    border: 1px solid var(--border);
+                    border-radius: 12px;
+                    background: linear-gradient(180deg, rgba(99, 102, 241, .04), rgba(0, 0, 0, 0));
+                }
+
+                .rule .badge {
+                    flex: 0 0 auto;
+                    border-radius: 999px;
+                    padding: 4px 10px;
+                    font-size: .75rem;
+                    font-weight: 700;
+                    background: var(--chip-bg);
+                    color: var(--chip-fg);
+                }
+
+                .rule .text {
+                    line-height: 1.5;
+                }
+
+                code,
+                kbd {
+                    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+                }
+
+                code.inline {
+                    background: var(--code-bg);
+                    color: var(--code-fg);
+                    padding: .15rem .4rem;
+                    border-radius: 6px;
+                    font-size: .85em;
+                }
+
+                .examples {
+                    padding: 4px 24px 24px 24px;
+                }
+
+                .examples h4 {
+                    margin: 10px 0 8px 0;
+                    font-size: .95rem;
+                    color: var(--muted);
+                    font-weight: 700;
+                }
+
+                .examples pre {
+                    background: var(--code-bg);
+                    color: var(--code-fg);
+                    padding: 14px 16px;
+                    border-radius: 12px;
+                    overflow: auto;
+                    margin: 0;
+                }
+
+                .hint {
+                    display: flex;
+                    align-items: center;
+                    gap: 8px;
+                    color: var(--muted);
+                    font-size: .9rem;
+                    padding: 0 24px 18px;
+                }
+
+                .dot {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 999px;
+                    background: var(--accent);
+                }
+
+                .chips {
+                    display: flex;
+                    flex-wrap: wrap;
+                    gap: 8px;
+                    padding: 0 24px 14px;
+                }
+
+                .chip {
+                    background: var(--chip-bg);
+                    color: var(--chip-fg);
+                    border-radius: 999px;
+                    padding: 6px 10px;
+                    font-size: .75rem;
+                    font-weight: 700;
+                }
+            </style>
+
+            <header class="rules-header">
+                <div class="rules-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                        <path d="M4 6h16M4 12h16M4 18h7" />
+                        <rect x="3" y="3" width="18" height="18" rx="4" />
+                    </svg>
+                </div>
+                <div>
+                    <div id="derived-columns-title" class="rules-title">Derived Columns</div>
+                    <div class="rules-sub">Create new columns using simple, safe expressions.</div>
+                </div>
+            </header>
+
+            <div class="chips" aria-hidden="true">
+                <span class="chip">Placeholders</span>
+                <span class="chip">Literals</span>
+                <span class="chip">Math</span>
+                <span class="chip">Comparisons</span>
+                <span class="chip">Type Mixing</span>
+                <span class="chip">Fail-safe</span>
+            </div>
+
+            <div class="rules-body">
+                <div class="rule">
+                    <span class="badge">1</span>
+                    <div class="text">
+                        <strong>[ColumnName]</strong> → reference a <em>mapped or pivoted</em> column.<br />
+                        Example: <code class="inline">"[Result]"</code>
+                    </div>
+                </div>
+
+                <div class="rule">
+                    <span class="badge">2</span>
+                    <div class="text">
+                        <strong>[[DerivedName]]</strong> → reference a previously defined derived column.<br />
+                        Example: <code class="inline">"[[Method]]"</code>
+                    </div>
+                </div>
+
+                <div class="rule">
+                    <span class="badge">3</span>
+                    <div class="text">
+                        <strong>'Text'</strong> → string literal. Numbers like <code class="inline">10</code> or <code
+                            class="inline">2.5</code> are numeric constants.
+                    </div>
+                </div>
+
+                <div class="rule">
+                    <span class="badge">4</span>
+                    <div class="text">
+                        <strong>Supported operators:</strong>
+                        <code class="inline">+</code>,
+                        <code class="inline">-</code>,
+                        <code class="inline">*</code>,
+                        <code class="inline">/</code>,
+                        <code class="inline">==</code>,
+                        <code class="inline">&gt;</code>,
+                        <code class="inline">&lt;</code>, parentheses, and basic boolean logic.
+                    </div>
+                </div>
+
+                <div class="rule">
+                    <span class="badge">5</span>
+                    <div class="text">
+                        <strong>Type mixing with <code class="inline">+</code></strong> is allowed.<br />
+                        Example: <code class="inline">"'A' + 5"</code> → <code class="inline">"A5"</code>.
+                    </div>
+                </div>
+
+                <div class="rule">
+                    <span class="badge">6</span>
+                    <div class="text">
+                        <strong>Fail-safe evaluation:</strong> if an operation on a row fails
+                        (e.g., trying to multiply non-numeric text), that row’s result becomes blank.
+                    </div>
+                </div>
+            </div>
+
+            <div class="examples" aria-labelledby="examples-title">
+                <h4 id="examples-title">Examples</h4>
+                <pre><code>{
+  "derived_columns": {
+    "Method": "'MSD'",
+    "LowRange": "[dil_factor] * [LLOQ]",
+    "Flag": "[Result] &gt; [LLOQ]",
+    "Joined": "[Assay] + '_' + [[Method]]",
+    "Mixed": "'A' + 5"            // → "A5"
+  }
+}</code></pre>
+            </div>
+
+            <div class="hint"><span class="dot" aria-hidden="true"></span>Use mapped/pivoted names inside <code
+                    class="inline">[ ... ]</code> and previously-defined derived names inside <code
+                    class="inline">[[ ... ]]</code>.</div>
+        </section>
+
+
+    </div>
 </body>
 
 </html>

@@ -5,7 +5,7 @@
         "measure"
     ],
     "filters": {
-        "analysis.id": "AAC Run 19 Plate 01"
+        "analysis.id": "GED01_V-CHEMO-P1_PLATE1"
     },
     "joins": [
         {
@@ -20,6 +20,38 @@
     "mappings": {
         "analysis.id": "Run",
         "result.value": "Result",
-        "measure.measure": "Analyte"
-    }
+        "measure.measure": "measure",
+        "result.param": "Analyte",
+        "result.param_detail1": "dil_factor"
+    },
+    "pivot": {
+        "index": [
+            "Run",
+            "Analyte",
+            "dil_factor"
+        ],
+        "columns": "measure",
+        "values": "Result",
+        "aggfunc": "first"
+    },
+    "pivot_mappings": {
+        "msd_LLOQ": "LLOQ",
+        "msd_Reported_Value": "LBORRES"
+    },
+    "derived_columns": {
+        "Method": "'MSD'",
+        "pivot_col": "[LLOQ]",
+        "Reportable Ranges Low": "[dil_factor] * [LLOQ]",
+        "joined_col": "[Analyte] + '_' + [[Method]]"
+    },
+    "final_columns": [
+        "Run",
+        "Analyte",
+        "LLOQ",
+        "LBORRES",
+        "Method",
+        "Reportable Ranges Low",
+        "dil_factor",
+        "joined_col"
+    ]
 }

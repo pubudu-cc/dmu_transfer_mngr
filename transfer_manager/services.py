@@ -1,4 +1,6 @@
+import ast
 import json
+import numpy as np
 import pandas as pd
 import sqlite3
 import os
@@ -117,26 +119,34 @@ class DataTransferService:
     # -----------------------------
     # Build final dataframe (shared by run/preview)
     # -----------------------------
-    def _build_dataframe_for_config(self, config):
+    def _build_dataframe_for_config(self, config: dict) -> pd.DataFrame:
         """
-        Steps:
-          1) Extract only needed columns (based on mappings + derived column deps)
-          2) Add derived columns (expressions use source column names)
-          3) Apply mappings (supports qualified and unqualified)
-          4) Reduce to mapped + derived columns only, in the order provided
+        Build dataframe for given config.
+
+        Order (robust):
+        1) Extract base rows/cols from DB (joins + filters)
+        2) Apply mappings (rename to friendly names)
+        3) Apply pivot (now columns may be generated/renamed)
+        4) Apply derived columns (can reference mapped + pivoted names)
+        5) Apply final_columns (order + whitelist)
         """
+        # 1) extract
         df = self._extract_needed_columns(config)
-        df = self._add_derived_columns_before_mapping(
-            df, config.get("derived_columns", {})
-        )
-        df = self._apply_mappings(df, config.get("mappings", {}))
-        # Keep only mapped + derived columns (and preserve mapping order)
-        final_cols = list(config.get("mappings", {}).values()) + list(
-            config.get("derived_columns", {}).keys()
-        )
-        final_cols = [c for c in final_cols if c in df.columns]
-        if final_cols:
-            df = df[final_cols]
+        if df.empty:
+            return df
+
+        # 2) mappings first (so we can reference friendly names later)
+        df = self._apply_mappings(df, config)
+
+        # 3) pivot (optional)
+        df = self._apply_pivot(df, config)
+
+        # 4. Derived columns AFTER mapping & pivot (use [Col] / [[Der]])
+        df = self._add_derived_columns(df, config.get("derived_columns", {}))
+
+        # 5) final schema
+        df = self._apply_final_columns(df, config)
+
         return df
 
     # -----------------------------
@@ -313,72 +323,307 @@ class DataTransferService:
     # -----------------------------
     # Derived, mapping, save
     # -----------------------------
-    def _add_derived_columns_before_mapping(self, df, derived_columns):
+    def _add_derived_columns(self, df: pd.DataFrame, derived: dict) -> pd.DataFrame:
         """
-        Safely evaluate derived expressions BEFORE applying mappings.
-        Handles multiple operators (+, -, *, /) and literal strings.
-        Converts qualified column names (table.col) into safe variable names.
+        Evaluate derived columns AFTER mapping & pivot.
+        Syntax in config:
+        [ColName]     -> mapped/pivoted column
+        [[DerName]]   -> another derived column computed earlier in the dict
+        'literal'     -> string literal
+        123 or 12.3   -> numeric literal
+
+        Rules:
+        - '+' is numeric addition unless the sub-expression contains any string literal;
+            if so, '+' becomes string concatenation for that sub-expression.
+        - '*', '-', '/', '//', '%', '**' are numeric-only (return "" on non-numeric).
+        - Comparisons (<, <=, >, >=, ==, !=) work; numeric if both sides numeric-coercible,
+            else string comparison; on error -> "".
+        - Boolean ops (and/or) and parentheses are supported.
+        - Any row-level error -> "" for that row.
         """
-        if not derived_columns:
+        if not derived:
             return df
 
-        # Build safe env: replace dots with underscores
-        env = {col.replace(".", "_"): df[col] for col in df.columns}
-
-        for out_col, expression in derived_columns.items():
+        # --- helpers ------------------------------------------------------------
+        def _to_num_or_none(x):
+            if x is None:
+                return None
+            if isinstance(x, (int, float, np.number)) and not pd.isna(x):
+                return float(x)
+            if isinstance(x, str):
+                s = x.strip()
+                if s == "":
+                    return None
+                try:
+                    return float(s)
+                except Exception:
+                    return None
+            # try generic float conversion
             try:
-                if isinstance(expression, str):
-                    # Replace all qualified column names with safe variable names
-                    expr_safe = expression
-                    for col in df.columns:
-                        expr_safe = re.sub(
-                            r"\b{}\b".format(re.escape(col)),
-                            col.replace(".", "_"),
-                            expr_safe,
-                        )
+                return float(x)
+            except Exception:
+                return None
 
-                    # Evaluate safely
-                    df[out_col] = eval(expr_safe, {"__builtins__": {}}, env)
+        def _is_blank(x):
+            return x is None or (isinstance(x, float) and pd.isna(x))
+
+        def _as_str(x):
+            if _is_blank(x):
+                return ""
+            return str(x)
+
+        # Numeric ops: return "" if either side not numeric
+        def _num_add(a, b):
+            a_n, b_n = _to_num_or_none(a), _to_num_or_none(b)
+            if a_n is None or b_n is None:
+                return ""
+            return a_n + b_n
+
+        def _num_sub(a, b):
+            a_n, b_n = _to_num_or_none(a), _to_num_or_none(b)
+            if a_n is None or b_n is None:
+                return ""
+            return a_n - b_n
+
+        def _num_mul(a, b):
+            a_n, b_n = _to_num_or_none(a), _to_num_or_none(b)
+            if a_n is None or b_n is None:
+                return ""
+            return a_n * b_n
+
+        def _num_div(a, b):
+            a_n, b_n = _to_num_or_none(a), _to_num_or_none(b)
+            if a_n is None or b_n is None or b_n == 0:
+                return ""
+            return a_n / b_n
+
+        def _num_floordiv(a, b):
+            a_n, b_n = _to_num_or_none(a), _to_num_or_none(b)
+            if a_n is None or b_n is None or b_n == 0:
+                return ""
+            return a_n // b_n
+
+        def _num_mod(a, b):
+            a_n, b_n = _to_num_or_none(a), _to_num_or_none(b)
+            if a_n is None or b_n is None or b_n == 0:
+                return ""
+            return a_n % b_n
+
+        def _num_pow(a, b):
+            a_n, b_n = _to_num_or_none(a), _to_num_or_none(b)
+            if a_n is None or b_n is None:
+                return ""
+            try:
+                return a_n**b_n
+            except Exception:
+                return ""
+
+        def _cmp(a, b, op):
+            a_n, b_n = _to_num_or_none(a), _to_num_or_none(b)
+            try:
+                if a_n is not None and b_n is not None:
+                    a_v, b_v = a_n, b_n
                 else:
-                    df[out_col] = expression
+                    a_v, b_v = _as_str(a), _as_str(b)
+                if op == "==":
+                    return a_v == b_v
+                if op == "!=":
+                    return a_v != b_v
+                if op == "<":
+                    return a_v < b_v
+                if op == "<=":
+                    return a_v <= b_v
+                if op == ">":
+                    return a_v > b_v
+                if op == ">=":
+                    return a_v >= b_v
+            except Exception:
+                return ""
+            return ""
+
+        # Detect if a subtree contains any string literal
+        def _subtree_has_str_literal(node):
+            for n in ast.walk(node):
+                if isinstance(n, ast.Constant) and isinstance(n.value, str):
+                    return True
+            return False
+
+        # Pre-translate placeholders to function calls we handle in the evaluator
+        def _preprocess(expr: str) -> str:
+            s = str(expr)
+            # [[Der]] first to avoid double-hit
+            s = re.sub(r"\[\[([^\[\]]+)\]\]", lambda m: f'_DER("{m.group(1)}")', s)
+            s = re.sub(r"\[([^\[\]]+)\]", lambda m: f'_COL("{m.group(1)}")', s)
+            return s
+
+        ALLOWED_BOOL = (ast.And, ast.Or)
+        ALLOWED_CMPS = {
+            ast.Eq: "==",
+            ast.NotEq: "!=",
+            ast.Lt: "<",
+            ast.LtE: "<=",
+            ast.Gt: ">",
+            ast.GtE: ">=",
+        }
+        ALLOWED_BIN = (
+            ast.Add,
+            ast.Sub,
+            ast.Mult,
+            ast.Div,
+            ast.FloorDiv,
+            ast.Mod,
+            ast.Pow,
+        )
+
+        def _eval_node(node, row):
+            if isinstance(node, ast.Expression):
+                return _eval_node(node.body, row)
+
+            if isinstance(node, ast.Constant):
+                return node.value
+
+            if isinstance(node, ast.Name):
+                # Disallow bare names
+                raise ValueError("Unsupported token in derived expression.")
+
+            if isinstance(node, ast.Call):
+                if not isinstance(node.func, ast.Name):
+                    raise ValueError("Unsupported function in derived expression.")
+                fname = node.func.id
+                if fname == "_COL":
+                    if len(node.args) != 1:
+                        return ""
+                    key = _eval_node(node.args[0], row)
+                    return row.get(key, None)
+                if fname == "_DER":
+                    if len(node.args) != 1:
+                        return ""
+                    key = _eval_node(node.args[0], row)
+                    return row.get(key, None)
+                # (Optional) allow minimal functions like abs(), round()
+                if fname in {"abs", "round"}:
+                    args = [_eval_node(a, row) for a in node.args]
+                    try:
+                        return getattr(__builtins__, fname)(*_to_safe_fn_args(args))
+                    except Exception:
+                        return ""
+                raise ValueError(f"Function '{fname}' not allowed.")
+
+            if isinstance(node, ast.UnaryOp):
+                val = _eval_node(node.operand, row)
+                if isinstance(node.op, ast.UAdd):
+                    n = _to_num_or_none(val)
+                    return n if n is not None else ""
+                if isinstance(node.op, ast.USub):
+                    n = _to_num_or_none(val)
+                    return -n if n is not None else ""
+                return ""
+
+            if isinstance(node, ast.BoolOp) and isinstance(node.op, ALLOWED_BOOL):
+                if isinstance(node.op, ast.And):
+                    for v in node.values:
+                        if not bool(_eval_node(v, row)):
+                            return False
+                    return True
+                if isinstance(node.op, ast.Or):
+                    for v in node.values:
+                        if bool(_eval_node(v, row)):
+                            return True
+                    return False
+
+            if isinstance(node, ast.Compare):
+                left_val = _eval_node(node.left, row)
+                cur = left_val
+                for op, comp in zip(node.ops, node.comparators):
+                    right_val = _eval_node(comp, row)
+                    op_str = ALLOWED_CMPS.get(type(op))
+                    if op_str is None:
+                        return ""
+                    res = _cmp(cur, right_val, op_str)
+                    if res == "":
+                        return ""
+                    if not res:
+                        return False
+                    cur = right_val
+                return True
+
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ALLOWED_BIN):
+                left = _eval_node(node.left, row)
+                right = _eval_node(node.right, row)
+
+                if isinstance(node.op, ast.Add):
+                    # Try numeric addition first
+                    result = _num_add(left, right)
+                    if result != "":
+                        return result
+
+                    # If not numeric, concatenate as strings
+                    return _as_str(left) + _as_str(right)
+
+                if isinstance(node.op, ast.Sub):
+                    return _num_sub(left, right)
+                if isinstance(node.op, ast.Mult):
+                    return _num_mul(left, right)
+                if isinstance(node.op, ast.Div):
+                    return _num_div(left, right)
+                if isinstance(node.op, ast.FloorDiv):
+                    return _num_floordiv(left, right)
+                if isinstance(node.op, ast.Mod):
+                    return _num_mod(left, right)
+                if isinstance(node.op, ast.Pow):
+                    return _num_pow(left, right)
+
+            # Anything else -> unsupported -> blank
+            return ""
+
+        def _to_safe_fn_args(args):
+            # For abs/round basic safety: try numeric, else blank
+            out = []
+            for a in args:
+                n = _to_num_or_none(a)
+                out.append(0 if n is None else n)
+            return out
+
+        # --- evaluation loop over rows -----------------------------------------
+        for out_col, raw_expr in derived.items():
+            pre = _preprocess(str(raw_expr))
+            try:
+                tree = ast.parse(pre, mode="eval")
             except Exception as e:
-                df[out_col] = f"Error: {e}"
+                raise ValueError(
+                    f"Invalid derived expression for '{out_col}': {raw_expr} ({e})"
+                )
+
+            def eval_row(row):
+                try:
+                    return _eval_node(tree, row)
+                except Exception:
+                    return ""
+
+            df[out_col] = df.apply(eval_row, axis=1)
 
         return df
 
-    def _apply_mappings(self, df, mappings):
+    def _apply_mappings(self, df: pd.DataFrame, config: dict) -> pd.DataFrame:
         """
-        Supports qualified ('table.col') and unqualified ('col').
-        Unqualified is only allowed if it matches exactly one column suffix in df.
+        Apply mappings from config to dataframe.
+        Renames DB-qualified columns (table.col) into friendly names.
         """
+        mappings = config.get("mappings", {})
         if not mappings:
             return df
 
         rename_map = {}
-        cols = list(df.columns)
-
-        for src, dest in mappings.items():
-            if src in cols:
-                rename_map[src] = dest
-                continue
-
-            # try suffix match: 'date' -> matches 'table1.date'
-            suffix_matches = [c for c in cols if c.endswith(f".{src}")]
-            if len(suffix_matches) == 1:
-                rename_map[suffix_matches[0]] = dest
-            elif len(suffix_matches) > 1:
-                raise ValueError(
-                    f"Ambiguous mapping for '{src}'. Matches found: {suffix_matches}. "
-                    "Please use fully-qualified names (table.col)."
-                )
+        for source, target in mappings.items():
+            if source in df.columns:
+                rename_map[source] = target
             else:
-                # also try direct unqualified in single-table select
-                if src in cols:
-                    rename_map[src] = dest
-                else:
-                    raise ValueError(
-                        f"Column '{src}' not found in extracted data. Available: {cols}"
-                    )
+                # Be graceful: don’t break if mapping is missing
+                available = ", ".join(df.columns)
+                raise ValueError(
+                    f"Column '{source}' not found in extracted data. "
+                    f"Available: [{available}]"
+                )
 
         return df.rename(columns=rename_map)
 
@@ -393,32 +638,48 @@ class DataTransferService:
     def _apply_pivot(self, df: pd.DataFrame, config: dict) -> pd.DataFrame:
         pivot_cfg = config.get("pivot")
         if not pivot_cfg:
-            return df  # nothing to do
+            return df
 
-        index_cols = pivot_cfg.get("index", [])
-        columns_col = pivot_cfg.get("columns")
-        values_col = pivot_cfg.get("values")
+        index = pivot_cfg.get("index", [])
+        columns = pivot_cfg.get("columns")
+        values = pivot_cfg.get("values")
         aggfunc = pivot_cfg.get("aggfunc", "first")
 
-        if not columns_col or not values_col:
-            raise ValueError("Pivot config must include 'columns' and 'values'")
-
-        # Ensure the pivot columns exist in the DataFrame
-        missing = [
-            c for c in index_cols + [columns_col, values_col] if c not in df.columns
-        ]
+        required = set(index + [columns, values])
+        missing = required - set(df.columns)
         if missing:
             raise ValueError(f"Missing required columns for pivot: {missing}")
 
-        # Perform the pivot
         df_pivot = df.pivot_table(
-            index=index_cols, columns=columns_col, values=values_col, aggfunc=aggfunc
+            index=index, columns=columns, values=values, aggfunc=aggfunc
         ).reset_index()
 
-        # Flatten MultiIndex column names if necessary
         if isinstance(df_pivot.columns, pd.MultiIndex):
             df_pivot.columns = [
                 "_".join([str(c) for c in col if c]) for col in df_pivot.columns.values
             ]
+        else:
+            df_pivot.columns = [str(c) for c in df_pivot.columns]
+
+        pivot_mappings = config.get("pivot_mappings", {})
+        if pivot_mappings:
+            df_pivot = df_pivot.rename(columns=pivot_mappings)
 
         return df_pivot
+
+    def _apply_final_columns(self, df: pd.DataFrame, config: dict) -> pd.DataFrame:
+        """
+        Restrict to only the columns listed in config['final_columns'],
+        and enforce their order. All other columns are dropped.
+        """
+        final_cols = config.get("final_columns")
+        if not final_cols:
+            return df
+
+        # Check for missing columns
+        missing = [c for c in final_cols if c not in df.columns]
+        if missing:
+            raise ValueError(f"Missing columns required for final output: {missing}")
+
+        # Return only final_cols, in order
+        return df[final_cols]
